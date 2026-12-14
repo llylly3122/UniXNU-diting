@@ -18,14 +18,6 @@ jobs:
         with:
           submodules: true
 
-      - name: Fetch the pinned translator (sparse ci-inputs)
-        run: |
-          set -euxo pipefail
-          git clone --filter=blob:none --no-checkout --depth 1 --branch ci-inputs https://github.com/nagatoquin33/UniXNU.git ci-inputs
-          git -C ci-inputs sparse-checkout set --no-cone '/metal2vulkan.tar.gz.part-*'
-          git -C ci-inputs checkout
-          ls -l ci-inputs | head
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -36,12 +28,14 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           set -euxo pipefail
+          BREW=$(brew --prefix)
+          echo "BREW_PREFIX=$BREW" >> "$GITHUB_ENV"
           brew install meson ninja glslang bison rustup llvm shaderc spirv-tools pkg-config vulkan-headers vulkan-loader gpatch
           mkdir -p .cache/bin
-          ln -sf /opt/homebrew/bin/gpatch .cache/bin/patch
+          ln -sf "$BREW/bin/gpatch" .cache/bin/patch
           echo "$PWD/.cache/bin" >> "$GITHUB_PATH"
-          echo "/opt/homebrew/opt/bison/bin" >> "$GITHUB_PATH"
-          echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+          if [ -d "$BREW/opt/bison/bin" ]; then echo "$BREW/opt/bison/bin" >> "$GITHUB_PATH"; fi
+          if [ -d "$BREW/opt/llvm/bin" ]; then echo "$BREW/opt/llvm/bin" >> "$GITHUB_PATH"; fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup toolchain install 1.98.0 --profile minimal
           rustup default 1.98.0
@@ -62,8 +56,7 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p .cache/gpu-reference
-          cat ci-inputs/metal2vulkan.tar.gz.part-* > metal2vulkan.tar.gz
-          tar -xzf metal2vulkan.tar.gz -C .cache/gpu-reference
+          git clone --depth 1 https://github.com/UniXNU/metal2vulkan .cache/gpu-reference/metal2vulkan
           git -C .cache/gpu-reference/metal2vulkan checkout -- .
 
       - name: turnip for 22H374
@@ -72,7 +65,7 @@ jobs:
           python3 scripts/build-diting-turnip.py \
             --mesa .cache/mesa-work \
             --abi-directory drivers/DitingAdreno/submit \
-            --tools-directory /opt/homebrew/opt/llvm/bin \
+            --tools-directory "$BREW_PREFIX/opt/llvm/bin" \
             --venv .cache/mesa-venv \
             --output-dir build/mesa-tu-ios \
             --guest-build 22H374
