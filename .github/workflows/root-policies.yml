@@ -70,7 +70,7 @@ jobs:
           print('unpacked seed logical bytes', logical)
           PY
           mkdir -p seed-mnt
-          hdiutil attach -nobrowse -readonly -owners off -mountpoint "$PWD/seed-mnt" "$PWD/data-seed.raw"
+          hdiutil attach -imagekey diskimage-class=CRawDiskImage -nobrowse -readonly -owners off -mountpoint "$PWD/seed-mnt" "$PWD/data-seed.raw"
           python3 - <<'PY'
           import json, plistlib, subprocess
           info = plistlib.loads(subprocess.check_output(['diskutil', 'info', '-plist', 'seed-mnt']))
