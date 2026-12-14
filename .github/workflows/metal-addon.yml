@@ -11,7 +11,7 @@ on:
 jobs:
   addon:
     runs-on: macos-15-intel
-    timeout-minutes: 240
+    timeout-minutes: 120
     steps:
       - name: Check out the device repo
         uses: actions/checkout@v4
@@ -22,25 +22,39 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: host tools
+      - name: host tools (brew)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+          HOMEBREW_CURL_RETRIES: "3"
+          NONINTERACTIVE: "1"
+          CI: "1"
         run: |
           set -euxo pipefail
           BREW=$(brew --prefix)
           echo "BREW_PREFIX=$BREW" >> "$GITHUB_ENV"
-          brew install meson ninja glslang bison rustup llvm shaderc spirv-tools pkg-config vulkan-headers vulkan-loader gpatch
+          brew --version
+          # Bottles only: no source builds and no interactive update prompt.
+          brew install --force-bottle meson ninja glslang bison llvm shaderc spirv-tools pkg-config vulkan-headers vulkan-loader gpatch
           mkdir -p .cache/bin
           ln -sf "$BREW/bin/gpatch" .cache/bin/patch
           echo "$PWD/.cache/bin" >> "$GITHUB_PATH"
           if [ -d "$BREW/opt/bison/bin" ]; then echo "$BREW/opt/bison/bin" >> "$GITHUB_PATH"; fi
           if [ -d "$BREW/opt/llvm/bin" ]; then echo "$BREW/opt/llvm/bin" >> "$GITHUB_PATH"; fi
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup toolchain install 1.98.0 --profile minimal
-          rustup default 1.98.0
-          rustup target add aarch64-apple-ios --toolchain 1.98.0
-          cargo --version
+
+      - name: host tools (rust)
+        env:
+          RUSTUP_HOME: ${{ runner.tool_cache }}/rustup
+          CARGO_HOME: ${{ runner.tool_cache }}/cargo
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUSTUP_HOME" "$CARGO_HOME"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable --no-modify-path
+          "$CARGO_HOME/bin/rustup" target add aarch64-apple-ios
+          "$CARGO_HOME/bin/cargo" --version
 
       - name: mesa source at the diting pin
         run: |
