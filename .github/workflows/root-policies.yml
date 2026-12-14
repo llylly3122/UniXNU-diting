@@ -1,12 +1,12 @@
-name: y70 17.7.11 root policies and data seed
+name: y70 17.7.11 data seed
 
 on:
   workflow_dispatch:
 
 jobs:
-  os:
+  data-seed:
     runs-on: macos-15-intel
-    timeout-minutes: 150
+    timeout-minutes: 60
     steps:
       - name: Check out UniXNU core
         uses: actions/checkout@v4
@@ -15,131 +15,80 @@ jobs:
           path: UniXNU
           submodules: false
 
-      - name: Core submodules needed by the policy tools
+      - name: Core submodule needed by the seed tool
         run: |
           set -euxo pipefail
-          git -C UniXNU submodule update --init --depth 1 kits/VerifiedRoot drivers/DarwinBoot
+          git -C UniXNU submodule update --init --depth 1 drivers/DarwinBoot
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
-      - name: Download and extract the 17.7.11 OS
+      - name: Download and extract the 17.7.11 OS disk image
         run: |
           set -euxo pipefail
+          df -h /
           curl -L --retry 5 --retry-all-errors --retry-delay 3 -o ipsw.zip \
             "https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
           echo "c84ad24b6981a859eec499b1802be9ac593acfd3dc0a185a76d06e4d767a1451  ipsw.zip" | shasum -a 256 -c -
           bsdtar -xOf ipsw.zip '044-76040-038.dmg' > OS.dmg
           rm -f ipsw.zip
-          hdiutil convert OS.dmg -format UDRW -o os.img.dmg
-          mv os.img.dmg os.img
-          rm -f OS.dmg
-          mkdir -p work/build
-          ls -lh os.img
-
-      - name: Sign the OS root window
-        run: |
-          set -euxo pipefail
-          python3 UniXNU/scripts/make-root-policies.py \
-            --tree "$PWD/work" \
-            --output "$PWD/work/build/verified-root-os" \
-            --window "OS=$PWD/os.img:04769D26-2CA0-4825-B443-E2E5F88300F2"
+          echo "3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d  OS.dmg" | shasum -a 256 -c -
+          df -h /
+          ls -lh OS.dmg
 
       - name: Create the first-install Data seed
         run: |
           set -euxo pipefail
           mkdir -p os-mnt
-          hdiutil attach -nobrowse -owners off -mountpoint "$PWD/os-mnt" "$PWD/os.img"
+          hdiutil attach -nobrowse -readonly -owners off -mountpoint "$PWD/os-mnt" "$PWD/OS.dmg"
+          test -x "$PWD/os-mnt/sbin/launchd"
+          test -d "$PWD/os-mnt/private/var"
           python3 UniXNU/scripts/make-data-seed.py "$PWD/os-mnt" "$PWD/data-seed.cdr" \
             --gib 3 --build 21H461 --skip-setup
-          hdiutil detach "$PWD/os-mnt"
-          hdiutil attach -plist "$PWD/data-seed.cdr" > data.plist
-          DEV=$(python3 -c 'import plistlib; p=plistlib.load(open("data.plist","rb")); print(p["system-entities"][0]["dev-entry"])')
-          diskutil apfs list -plist "$DEV" > apfs.plist
+          hdiutil detach "$PWD/os-mnt" || true
+          rm -f OS.dmg
+          df -h /
+          ls -lh data-seed.cdr
+
+      - name: Read the APFS Data volume UUID from the packed seed
+        run: |
+          set -euxo pipefail
           python3 - <<'PY'
-          import json, plistlib
-          p = plistlib.load(open('apfs.plist','rb'))
-          def walk(o):
-              if isinstance(o, dict):
-                  if 'APFSVolumeUUID' in o:
-                      return o['APFSVolumeUUID']
-                  for v in o.values():
-                      r = walk(v)
-                      if r:
-                          return r
-              elif isinstance(o, list):
-                  for v in o:
-                      r = walk(v)
-                      if r:
-                          return r
-          u = walk(p)
-          print('DATA_SEED_UUID', u)
-          json.dump({'volume_uuid': u}, open('data-seed.json','w'))
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'UniXNU/drivers/DarwinBoot/Test')
+          import packed_ramdisk
+          blob = Path('data-seed.cdr').read_bytes()
+          logical, extents = packed_ramdisk.regions(blob)
+          raw = Path('data-seed.raw')
+          with raw.open('wb') as handle:
+              handle.truncate(logical)
+              for offset, data in extents:
+                  handle.seek(offset)
+                  handle.write(data)
+          print('unpacked seed logical bytes', logical)
           PY
-          hdiutil detach "$DEV"
+          mkdir -p seed-mnt
+          hdiutil attach -nobrowse -readonly -owners off -mountpoint "$PWD/seed-mnt" "$PWD/data-seed.raw"
+          python3 - <<'PY'
+          import json, plistlib, subprocess
+          info = plistlib.loads(subprocess.check_output(['diskutil', 'info', '-plist', 'seed-mnt']))
+          volume_uuid = info['VolumeUUID']
+          print('DATA_SEED_UUID', volume_uuid)
+          json.dump({'volume_uuid': volume_uuid, 'volume_name': info.get('VolumeName'),
+                     'media_name': info.get('MediaName'), 'build': '21H461', 'gib': 3},
+                    open('data-seed.json', 'w'), indent=2)
+          PY
+          hdiutil detach "$PWD/seed-mnt" || true
+          rm -f data-seed.raw
+          cat data-seed.json
+          ls -lh data-seed.cdr
 
       - uses: actions/upload-artifact@v4
         with:
-          name: y70-os-policies
+          name: y70-data-seed
           path: |
-            work/build/verified-root-os
-            work/build/verified-root-host
             data-seed.cdr
             data-seed.json
-          if-no-files-found: error
-
-  systemos:
-    needs: os
-    runs-on: macos-15-intel
-    timeout-minutes: 150
-    steps:
-      - name: Check out UniXNU core
-        uses: actions/checkout@v4
-        with:
-          repository: UniXNU/UniXNU
-          path: UniXNU
-          submodules: false
-
-      - name: Core submodules needed by the policy tools
-        run: |
-          set -euxo pipefail
-          git -C UniXNU submodule update --init --depth 1 kits/VerifiedRoot drivers/DarwinBoot
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: y70-os-policies
-          path: os-artifact
-
-      - name: Download and extract the 17.7.11 SystemOS
-        run: |
-          set -euxo pipefail
-          curl -L --retry 5 --retry-all-errors --retry-delay 3 -o ipsw.zip \
-            "https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
-          echo "c84ad24b6981a859eec499b1802be9ac593acfd3dc0a185a76d06e4d767a1451  ipsw.zip" | shasum -a 256 -c -
-          bsdtar -xOf ipsw.zip '044-76034-038.dmg' > SystemOS.dmg
-          rm -f ipsw.zip
-          hdiutil convert SystemOS.dmg -format UDRW -o systemos.img.dmg
-          mv systemos.img.dmg systemos.img
-          rm -f SystemOS.dmg
-          mkdir -p work/build
-          cp -a os-artifact/work/build/verified-root-host work/build/
-          ls -lh systemos.img
-
-      - name: Sign the SystemOS root window
-        run: |
-          set -euxo pipefail
-          python3 UniXNU/scripts/make-root-policies.py \
-            --tree "$PWD/work" \
-            --output "$PWD/work/build/verified-root-systemos" \
-            --window "SystemOS=$PWD/systemos.img:8846FE78-2910-4297-AF97-D59BB6F8FC16"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: y70-systemos-policy
-          path: work/build/verified-root-systemos
           if-no-files-found: error
