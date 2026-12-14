@@ -32,7 +32,8 @@ jobs:
           echo "c84ad24b6981a859eec499b1802be9ac593acfd3dc0a185a76d06e4d767a1451  ipsw.zip" | shasum -a 256 -c -
           bsdtar -xOf ipsw.zip '044-76040-038.dmg' > OS.dmg
           rm -f ipsw.zip
-          hdiutil convert OS.dmg -format UDRW -o os.img
+          hdiutil convert OS.dmg -format UDRW -o os.img.dmg
+          mv os.img.dmg os.img
           rm -f OS.dmg
           mkdir -p work/build
           ls -lh os.img
@@ -122,7 +123,8 @@ jobs:
           echo "c84ad24b6981a859eec499b1802be9ac593acfd3dc0a185a76d06e4d767a1451  ipsw.zip" | shasum -a 256 -c -
           bsdtar -xOf ipsw.zip '044-76034-038.dmg' > SystemOS.dmg
           rm -f ipsw.zip
-          hdiutil convert SystemOS.dmg -format UDRW -o systemos.img
+          hdiutil convert SystemOS.dmg -format UDRW -o systemos.img.dmg
+          mv systemos.img.dmg systemos.img
           rm -f SystemOS.dmg
           mkdir -p work/build
           cp -a os-artifact/work/build/verified-root-host work/build/
