@@ -35,8 +35,9 @@ jobs:
           BREW=$(brew --prefix)
           echo "BREW_PREFIX=$BREW" >> "$GITHUB_ENV"
           brew --version
+          export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
           # Bottles only: no source builds and no interactive update prompt.
-          brew install --force-bottle meson ninja glslang bison llvm shaderc spirv-tools pkg-config vulkan-headers vulkan-loader gpatch
+          brew install --force-bottle ninja glslang bison llvm shaderc spirv-tools pkg-config vulkan-headers vulkan-loader gpatch
           mkdir -p .cache/bin
           ln -sf "$BREW/bin/gpatch" .cache/bin/patch
           echo "$PWD/.cache/bin" >> "$GITHUB_PATH"
