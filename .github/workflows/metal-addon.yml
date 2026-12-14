@@ -1,0 +1,125 @@
+name: diting metal addon
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_pin:
+        description: "Mesa commit (default: 22H374 parity)"
+        required: false
+        default: "85fda3b36405bcaea8bffc64aa4f2651dc90770d"
+
+jobs:
+  addon:
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - name: Check out the device repo
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Check out the offline translator inputs
+        uses: actions/checkout@v4
+        with:
+          repository: nagatoquin33/UniXNU
+          ref: ci-inputs
+          path: ci-inputs
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: host tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euxo pipefail
+          brew install meson ninja glslang bison rustup llvm shaderc spirv-tools pkg-config vulkan-headers vulkan-loader gpatch
+          mkdir -p .cache/bin
+          ln -sf /opt/homebrew/bin/gpatch .cache/bin/patch
+          echo "$PWD/.cache/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/opt/bison/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.0 --profile minimal
+          rustup default 1.98.0
+          rustup target add aarch64-apple-ios --toolchain 1.98.0
+          cargo --version
+
+      - name: mesa source at the diting pin
+        run: |
+          set -euxo pipefail
+          git clone --filter=blob:none https://gitlab.freedesktop.org/mesa/mesa.git mesa
+          git -C mesa checkout "${{ inputs.mesa_pin }}"
+          python3 -m venv .cache/mesa-venv
+          .cache/mesa-venv/bin/pip install -q --upgrade pip
+          .cache/mesa-venv/bin/pip install -q meson ninja packaging mako pyyaml
+          python3 scripts/prepare-diting-mesa.py --repository mesa --out .cache/mesa-work
+
+      - name: metal2vulkan translator
+        run: |
+          set -euxo pipefail
+          mkdir -p .cache/gpu-reference
+          cat ci-inputs/metal2vulkan.tar.gz.part-* > metal2vulkan.tar.gz
+          tar -xzf metal2vulkan.tar.gz -C .cache/gpu-reference
+          git -C .cache/gpu-reference/metal2vulkan checkout -- .
+
+      - name: turnip for 22H374
+        run: |
+          set -euxo pipefail
+          python3 scripts/build-diting-turnip.py \
+            --mesa .cache/mesa-work \
+            --abi-directory drivers/DitingAdreno/submit \
+            --tools-directory /opt/homebrew/opt/llvm/bin \
+            --venv .cache/mesa-venv \
+            --output-dir build/mesa-tu-ios \
+            --guest-build 22H374
+
+      - name: metal bridge for 22H374
+        run: |
+          set -euxo pipefail
+          python3 scripts/build-diting-metal-bridge.py \
+            --translator .cache/gpu-reference/metal2vulkan \
+            --guest-build 22H374 \
+            --output-dir build/metal-bridge
+
+      - name: metal plugin for 22H374
+        run: |
+          set -euxo pipefail
+          python3 scripts/build-diting-metal-plugin.py \
+            --bridge-directory build/metal-bridge \
+            --turnip-library build/mesa-tu-ios/src/freedreno/vulkan/libvulkan_freedreno.dylib \
+            --guest-build 22H374 \
+            --output-dir build/adreno-metal-plugin \
+            --clients '*'
+
+      - name: pack the NGPUADD2 addon
+        run: |
+          python3 - <<'PY'
+          import struct, zlib
+          from pathlib import Path
+          root = Path('build/adreno-metal-plugin')
+          bundle = root / 'DitingAdrenoMetal.bundle'
+          files = []
+          for path in sorted(p for p in bundle.rglob('*') if p.is_file()):
+              mode = 0o755 if path.name in ('DitingAdrenoMetal', 'DitingMetalBridge.dylib', 'libvulkan_freedreno.dylib') else 0o644
+              files.append(('addons/DitingAdrenoMetal.bundle/' + path.relative_to(bundle).as_posix(), mode, path.read_bytes()))
+          publish = root / 'DitingAdrenoMetal.publish'
+          files.append(('addons/DitingAdrenoMetal.publish', 0o644, publish.read_bytes()))
+          def pad(data): return data + bytes(-len(data) % 8)
+          body = b''
+          for name, mode, data in files:
+              raw = name.encode() + b'\0'
+              packed = zlib.compress(data, 9)
+              body += struct.pack('<IIQQ', len(raw), mode, len(data), len(packed)) + pad(raw) + pad(packed)
+          blob = b'NGPUADD2' + struct.pack('<IIQ', len(files), 0, 24 + len(body)) + body
+          Path('build/diting-metal-addon.gpuaddon').write_bytes(blob)
+          print('addon bytes', len(blob), 'files', len(files))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diting-metal-addon
+          path: build/diting-metal-addon.gpuaddon
+          if-no-files-found: error
